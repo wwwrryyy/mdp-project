@@ -26,7 +26,18 @@ class Config:
     canny_high: int = 150
     close_kernel: int = 5
     min_area_px: int = 2000
-    marker_card_area_ratio: float = 3.0
+    # Smartphones displaying a 5 cm marker typically measure ~4.5-5.3x marker area;
+    # smallest taped-on box (15x10 cm) is ~6.0x.
+    marker_card_area_ratio: float = 5.6
+
+    # Perspective rectification & hands-free capture (ADR 0001)
+    enable_perspective_correction: bool = True
+    canonical_px_per_cm: float = 20.0
+    max_tilt_deg: float = 45.0
+    tilt_advisory_deg: float = 35.0
+    auto_capture_enabled: bool = True
+    auto_capture_hold_sec: float = 1.5
+    stability_tolerance_cm: float = 0.3
 
     # Tracking (PRD §5.1, §5.4)
     scale_cache_frames: int = 30

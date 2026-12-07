@@ -43,6 +43,10 @@ class ViewState:
     target_present: bool = False
     is_clipped: bool = False
     is_outside_guide: bool = False
+    tilt_deg: float | None = None
+    stability_progress: float = 0.0
+    is_swapping: bool = False
+    rectified_crop: np.ndarray | None = None
     fps: float = 30.0
     alpha: float = 0.2
 
@@ -100,6 +104,8 @@ def read_trackbars(cfg: Config) -> Tuning:
 
     canny_lo = max(0, min(255, canny_lo))
     canny_hi = max(0, min(255, canny_hi))
+    if canny_lo > canny_hi:
+        canny_lo, canny_hi = canny_hi, canny_lo
     min_area = max(500, min(50000, min_area))
     smooth_x10 = max(1, min(10, smooth_x10))
     alpha = smooth_x10 / 10.0
@@ -148,6 +154,16 @@ def render(
             cv2.LINE_AA,
         )
 
+    tilt_ok = state.tilt_deg is None or state.tilt_deg <= cfg.max_tilt_deg
+    is_ready = (
+        state.target_present
+        and not state.is_clipped
+        and not state.is_outside_guide
+        and not state.is_swapping
+        and tilt_ok
+        and state.status != CalibrationStatus.UNCALIBRATED
+    )
+
     # 3. Target Object Overlays
     if state.target is not None:
         box_pts = state.target.box.astype(np.int32)
@@ -156,11 +172,16 @@ def render(
         # Red corner dots (4px radius)
         for pt in state.target.box:
             cv2.circle(out, (int(round(pt[0])), int(round(pt[1]))), 4, COLOR_RED, -1)
-        # Centroid crosshair
+        # Centroid crosshair & auto-capture countdown arc
         tcx = int(round(state.target.box[:, 0].mean()))
         tcy = int(round(state.target.box[:, 1].mean()))
         cv2.line(out, (tcx - 10, tcy), (tcx + 10, tcy), COLOR_GREEN, 1, cv2.LINE_AA)
         cv2.line(out, (tcx, tcy - 10), (tcx, tcy + 10), COLOR_GREEN, 1, cv2.LINE_AA)
+        if is_ready and cfg.auto_capture_enabled and state.stability_progress > 0.0:
+            end_angle = int(round(360.0 * min(1.0, state.stability_progress)))
+            cv2.ellipse(
+                out, (tcx, tcy), (18, 18), -90, 0, end_angle, COLOR_CYAN, 2, cv2.LINE_AA
+            )
 
     # 4. Semi-transparent Top HUD Banner
     banner_height = 85
@@ -169,10 +190,13 @@ def render(
     cv2.addWeighted(overlay, 0.55, out, 0.45, 0, out)
 
     # Line 1: Width x Height readout
+    is_live_calibrated = (
+        state.target_present and state.status != CalibrationStatus.UNCALIBRATED
+    )
     if state.smoothed_dims is not None:
         dim_w, dim_h = state.smoothed_dims
         text_dims = f"W x H: {dim_w:.1f} x {dim_h:.1f} cm"
-        color_dims = COLOR_WHITE if state.target_present else COLOR_DIM_GREY
+        color_dims = COLOR_WHITE if is_live_calibrated else COLOR_DIM_GREY
     else:
         text_dims = "W x H: -- x -- cm"
         color_dims = COLOR_DIM_GREY
@@ -181,12 +205,6 @@ def render(
         out, text_dims, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, color_dims, 2, cv2.LINE_AA
     )
 
-    is_ready = (
-        state.target_present
-        and not state.is_clipped
-        and not state.is_outside_guide
-        and state.status != CalibrationStatus.UNCALIBRATED
-    )
     if is_ready:
         lock_text = "LOCKED [S TO SAVE]"
         (ltw, _), _ = cv2.getTextSize(lock_text, cv2.FONT_HERSHEY_SIMPLEX, 0.65, 2)
@@ -213,9 +231,49 @@ def render(
     line2 = f"SCALE: {scale_str} cm/px | STATUS: {status_str}"
     cv2.putText(out, line2, (16, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.55, COLOR_WHITE, 1, cv2.LINE_AA)
 
-    # Line 3: Resolution, FPS, Alpha
-    line3 = f"{cfg.frame_height}p | {state.fps:.0f} FPS | alpha {state.alpha:.1f}"
+    # Line 3: Actual Resolution, FPS, Alpha, and Tilt
+    line3 = f"{h}p | {state.fps:.0f} FPS | alpha {state.alpha:.1f}"
     cv2.putText(out, line3, (16, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.45, COLOR_GREY, 1, cv2.LINE_AA)
+    if state.tilt_deg is not None:
+        if state.tilt_deg > cfg.max_tilt_deg:
+            tilt_label = f"TILT: {state.tilt_deg:.1f} deg (TOO STEEP)"
+            tilt_color = COLOR_RED
+        elif state.tilt_deg > cfg.tilt_advisory_deg:
+            tilt_label = f"TILT: {state.tilt_deg:.1f} deg (ADVISORY)"
+            tilt_color = COLOR_AMBER
+        else:
+            tilt_label = f"TILT: {state.tilt_deg:.1f} deg"
+            tilt_color = COLOR_GREEN
+        (ttw, _), _ = cv2.getTextSize(tilt_label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        cv2.putText(
+            out,
+            tilt_label,
+            (w - ttw - 16, 74),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            tilt_color,
+            1,
+            cv2.LINE_AA,
+        )
+
+    # 4b. Picture-in-Picture Rectified Inset
+    crop = state.rectified_crop
+    if crop is not None and crop.size > 0 and crop.shape[2:] == out.shape[2:]:
+        pip_h, pip_w = crop.shape[:2]
+        px0, py0 = w - pip_w - 16, banner_height + 12
+        if px0 >= 0 and py0 + pip_h <= h - 70:
+            out[py0 : py0 + pip_h, px0 : px0 + pip_w] = crop
+            cv2.rectangle(out, (px0, py0), (px0 + pip_w, py0 + pip_h), COLOR_CYAN, 1)
+            cv2.putText(
+                out,
+                "RECTIFIED",
+                (px0 + 6, py0 + 16),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                COLOR_CYAN,
+                1,
+                cv2.LINE_AA,
+            )
 
     # 5. Persistent Warnings
     warnings: list[str] = []
@@ -228,6 +286,8 @@ def render(
         warnings.append("OBJECT CLIPPED - PULL BACK")
     if state.is_outside_guide:
         warnings.append("OUTSIDE GUIDE BOX")
+    if state.tilt_deg is not None and state.tilt_deg > cfg.max_tilt_deg:
+        warnings.append(f"TILT TOO STEEP (>{cfg.max_tilt_deg:.0f} deg)")
 
     warn_y = banner_height + 25
     for warn_msg in warnings:

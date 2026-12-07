@@ -66,8 +66,9 @@ class Recorder:
             filename = f"snapshot_{now.strftime('%Y%m%d_%H%M%S')}_{ms:03d}.png"
             snapshot_path = self.captures_dir / filename
 
-        # Save lossless PNG
-        cv2.imwrite(str(snapshot_path), frame)
+        # Save lossless PNG before logging CSV row so failed writes are never recorded
+        if not cv2.imwrite(str(snapshot_path), frame):
+            raise OSError(f"Failed to write snapshot PNG: {snapshot_path}")
 
         # Append CSV row
         self._ensure_header()

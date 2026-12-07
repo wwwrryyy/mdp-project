@@ -71,8 +71,19 @@ def run_pipeline(img: np.ndarray, cfg: Config | None = None):
     cfg = cfg or Config()
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     marker = vision.detect_marker(gray, vision.make_detector(cfg), cfg.marker_id)
-    scale = vision.scale_from_marker(marker, cfg.marker_side_cm) if marker else None
-
+    tilt_deg = vision.compute_marker_tilt(marker) if marker else None
+    homography = (
+        vision.marker_rectification_homography(
+            marker, cfg.marker_side_cm, cfg.canonical_px_per_cm
+        )
+        if (
+            marker is not None
+            and cfg.enable_perspective_correction
+            and tilt_deg is not None
+            and tilt_deg <= cfg.max_tilt_deg
+        )
+        else None
+    )
     if cfg.suppress_hand_edges:
         gray = vision.suppress_border_appendages(img, gray, cfg.min_hand_area_px, marker)
 
@@ -80,7 +91,12 @@ def run_pipeline(img: np.ndarray, cfg: Config | None = None):
     blurred = cv2.GaussianBlur(gray, (k, k), cfg.blur_sigma)
     mask = vision.segment(blurred, cfg.canny_low, cfg.canny_high, cfg.close_kernel)
     contour = vision.find_target(mask, cfg.min_area_px, marker, cfg.marker_card_area_ratio)
-    target = vision.measure(contour) if contour is not None else None
+    target = vision.measure(contour, homography=homography) if contour is not None else None
+    scale = (
+        (1.0 / cfg.canonical_px_per_cm)
+        if (target is not None and target.is_rectified)
+        else (vision.scale_from_marker(marker, cfg.marker_side_cm) if marker else None)
+    )
     return marker, scale, target
 
 
