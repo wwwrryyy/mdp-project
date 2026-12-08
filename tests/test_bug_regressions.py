@@ -312,3 +312,57 @@ def test_app_run_handles_save_oserror_without_crashing(
     lines = (tmp_path / "measurements.csv").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
     assert len(list((tmp_path / "captures").glob("*.png"))) == 1
+
+
+def test_app_run_exits_on_window_close_before_reopening_imshow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cfg = Config(
+        csv_path=str(tmp_path / "measurements.csv"),
+        captures_dir=str(tmp_path / "captures"),
+        auto_capture_enabled=False,
+    )
+    frame = np.full(FRAME_SHAPE, 30, dtype=np.uint8)
+
+    class InfiniteCap:
+        def __init__(self):
+            self.reads = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, _prop):
+            return 30.0
+
+        def read(self):
+            self.reads += 1
+            return True, frame
+
+        def release(self):
+            pass
+
+    events: list[str] = []
+
+    def fake_imshow(name, _img):
+        events.append(f"imshow:{name}")
+
+    def fake_wait_key(_ms):
+        events.append("waitKey")
+        return -1
+
+    def fake_get_prop(*_args):
+        events.append("getProp")
+        # Close clicked during frame 1's waitKey
+        return 0.0
+
+    monkeypatch.setattr(app_mod, "create_windows", lambda _cfg: None)
+    monkeypatch.setattr(cv2, "imshow", fake_imshow)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    monkeypatch.setattr(cv2, "waitKey", fake_wait_key)
+    monkeypatch.setattr(cv2, "getWindowProperty", fake_get_prop)
+
+    cap = InfiniteCap()
+    app_mod.run(cap=cap, cfg=cfg)
+
+    assert cap.reads == 1
+    assert events == [f"imshow:{app_mod.WINDOW_DASHBOARD}", "waitKey", "getProp"]

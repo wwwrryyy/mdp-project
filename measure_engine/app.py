@@ -275,14 +275,13 @@ def run(cap: cv2.VideoCapture | None = None, cfg: Config | None = None) -> None:
             if show_mask:
                 cv2.imshow(WINDOW_MASK, mask)
 
+            # 7. Key & Window Close Handling
+            key = cv2.waitKey(1) & 0xFF
             try:
                 if cv2.getWindowProperty(WINDOW_DASHBOARD, cv2.WND_PROP_VISIBLE) < 1:
                     break
             except cv2.error:
                 pass
-
-            # 7. Key Handling
-            key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):  # 'q' or ESC
                 break
             elif key == ord("m"):
